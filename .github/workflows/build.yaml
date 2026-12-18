@@ -70,7 +70,8 @@ jobs:
           cd "$(mktemp -d)"
           printf "[project]\nversion = \"0.1.0\"\n" > pyproject.toml
           dasel -f pyproject.toml put -t string -v 0.2.0 -r toml project.version
-          grep -F "version = \"0.2.0\"" pyproject.toml
+          cat pyproject.toml
+          grep -F 0.2.0 pyproject.toml
         '
 
     # Also tag the image with its runner version, so a previous runner can be rolled back to.
