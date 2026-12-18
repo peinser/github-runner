@@ -1,11 +1,6 @@
-FROM gcr.io/kaniko-project/executor AS kaniko
-
-FROM ghcr.io/actions/actions-runner:latest AS runner
-
-COPY --from=kaniko /kaniko/executor /bin/kaniko
-COPY --from=kaniko /kaniko/docker-credential-gcr /bin/docker-credential-gcr
-COPY --from=kaniko /kaniko/docker-credential-ecr-login /bin/docker-credential-ecr-login
-COPY --from=kaniko /kaniko/docker-credential-acr-env /bin/docker-credential-acr-env
+# Deliberately unpinned: GitHub stops accepting runners some time after a new release,
+# so the scheduled build in CI keeps this image on the current runner version.
+FROM ghcr.io/actions/actions-runner:latest
 
 USER root
 
@@ -36,23 +31,22 @@ RUN set -eux; \
 
 ARG TARGETARCH
 
+# dasel stays on v2: workflows call it with the v2 syntax (`dasel -f <file> put ...`), which v3 removed.
+ARG YQ_VERSION=4.55.1
+ARG DASEL_VERSION=2.8.1
+
 RUN set -eux; \
     case "${TARGETARCH}" in \
-        amd64) BIN_ARCH="amd64"; GO_ARCH="x86_64" ;; \
-        arm64) BIN_ARCH="arm64"; GO_ARCH="arm64" ;; \
+        amd64|arm64) ;; \
         *) echo "Unsupported arch: ${TARGETARCH}" && exit 1 ;; \
     esac; \
     \
     curl -fsSL -o /usr/local/bin/yq \
-        "https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${BIN_ARCH}" \
+        "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_${TARGETARCH}" \
     && chmod +x /usr/local/bin/yq; \
     \
-    DASIL_URL="$(curl -sSLf https://api.github.com/repos/tomwright/dasel/releases/latest \
-        | grep browser_download_url \
-        | grep linux_${BIN_ARCH} \
-        | grep -v '.gz' \
-        | cut -d\" -f4)" \
-    && curl -fsSL "$DASIL_URL" -o /usr/local/bin/dasel \
+    curl -fsSL -o /usr/local/bin/dasel \
+        "https://github.com/TomWright/dasel/releases/download/v${DASEL_VERSION}/dasel_linux_${TARGETARCH}" \
     && chmod +x /usr/local/bin/dasel
 
 

@@ -4,37 +4,81 @@ run-name: ${{ github.actor }} is building and distributing a new GitHub Actions 
 
 on:
   workflow_dispatch:
+  # Weekly, to pick up new runner releases from the unpinned base image.
+  schedule:
+  - cron: '17 4 * * 1'
   push:
     branches:
     - main
     paths:
-    - docker/Dockerfile
+    - docker/**
+    - .github/workflows/build.yaml
 
 permissions:
   contents: read
 
+# :latest is overwritten on every build, so an older build must never finish after a newer one.
+concurrency:
+  group: build-and-push
+  cancel-in-progress: true
+
+env:
+  IMAGE: harbor.peinser.com/library/github-actions-runner
+
 jobs:
 
   package:
-    runs-on: ubuntu-latest  # Run on GitHub infraastructure.
+    runs-on: ubuntu-latest  # GitHub-hosted: this repository is public.
+    timeout-minutes: 30
     steps:
 
-    # Checkout the current Git repository.
+    # Third-party actions are pinned to commit SHAs; Dependabot keeps them current.
     - name: 'Git Checkout'
-      uses: actions/checkout@v3
-      with:
-        fetch-depth: 0
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-    # Authorize with the configured container registry hosting the OCI charts.
+    - name: 'Set up Docker Buildx'
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
     - name: 'Authorize with the container registry'
-      run: |
-        docker login harbor.peinser.com -u '${{ secrets.OCI_REGISTRY_LOGIN }}' -p '${{ secrets.OCI_REGISTRY_SECRET }}'
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: harbor.peinser.com
+        username: ${{ secrets.OCI_REGISTRY_LOGIN }}
+        password: ${{ secrets.OCI_REGISTRY_SECRET }}
 
-    # Build the validation and production targets.
-    - name: 'Build & Push'
-      run: |
-        # Build the production version.
-        docker build --tag harbor.peinser.com/library/github-actions-runner:latest -f docker/Dockerfile .
+    # Build into the local Docker engine, so exactly the image that passes the smoke test is pushed.
+    - name: 'Build'
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        file: docker/Dockerfile
+        platforms: linux/amd64
+        pull: true
+        load: true
+        provenance: false
+        tags: ${{ env.IMAGE }}:latest
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
 
-        # Push the image to the container registry.
-        docker push harbor.peinser.com/library/github-actions-runner:latest
+    # Every tool the workflows rely on must run, and dasel must still accept the v2 syntax they use.
+    - name: 'Smoke test'
+      run: |
+        docker run --rm "$IMAGE:latest" bash -c '
+          set -exo pipefail
+          /home/runner/bin/Runner.Listener --version
+          for tool in git jq yq sops age cosign crane node python go pass-cli; do command -v "$tool"; done
+          docker buildx version
+          cd "$(mktemp -d)"
+          printf "[project]\nversion = \"0.1.0\"\n" > pyproject.toml
+          dasel -f pyproject.toml put -t string -v 0.2.0 -r toml project.version
+          grep -F "version = \"0.2.0\"" pyproject.toml
+        '
+
+    # Also tag the image with its runner version, so a previous runner can be rolled back to.
+    - name: 'Push'
+      run: |
+        version="$(docker run --rm "$IMAGE:latest" /home/runner/bin/Runner.Listener --version)"
+        [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Unexpected runner version: $version"; exit 1; }
+        docker tag "$IMAGE:latest" "$IMAGE:$version"
+        docker push "$IMAGE:$version"
+        docker push "$IMAGE:latest"
+        echo "Pushed $IMAGE:$version and :latest" >> "$GITHUB_STEP_SUMMARY"
